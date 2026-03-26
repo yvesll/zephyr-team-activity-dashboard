@@ -16,6 +16,20 @@
   box-sizing: border-box;
 }
 
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  color: inherit;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
 html,
 body {
   margin: 0;
@@ -31,6 +45,16 @@ body {
 a {
   color: inherit;
   text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid rgba(56, 189, 248, 0.45);
+  outline-offset: 2px;
 }
 
 body {
@@ -45,8 +69,12 @@ body {
 }
 
 .panel {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   border: 1px solid var(--panel-border);
   background: var(--panel);
+  -webkit-backdrop-filter: blur(24px);
   backdrop-filter: blur(24px);
   box-shadow: 0 24px 80px rgba(15, 23, 42, 0.35);
   border-radius: 28px;
@@ -141,12 +169,12 @@ label span,
   border: 1px solid rgba(148, 163, 184, 0.16);
   background: rgba(15, 23, 42, 0.52);
   color: #dbe6f8;
-  transition: transform 120ms ease, border-color 120ms ease, background 120ms ease;
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
 }
 
 .activity-page-link:hover {
-  transform: translateY(-1px);
   border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
 }
 
 .activity-page-link.active {
@@ -185,6 +213,7 @@ select,
 
 .filter-dropdown {
   position: relative;
+  min-width: 0;
 }
 
 .filter-dropdown summary {
@@ -203,6 +232,51 @@ select,
 
 .filter-dropdown summary::-webkit-details-marker {
   display: none;
+}
+
+.filter-dropdown-trigger {
+  height: 48px;
+  width: 100%;
+  border-radius: 16px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 42, 0.78);
+  color: var(--text);
+  padding: 0 16px;
+  font-size: 0.96rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
+}
+
+.filter-dropdown-trigger:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+
+.filter-dropdown-trigger:focus-visible {
+  outline: 2px solid rgba(56, 189, 248, 0.45);
+  outline-offset: 2px;
+}
+
+.filter-dropdown.is-open .filter-dropdown-trigger {
+  border-color: rgba(56, 189, 248, 0.32);
+  background: rgba(15, 23, 42, 0.96);
+}
+
+.filter-dropdown-caret {
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1;
+  flex: 0 0 auto;
+  transition: transform 120ms ease;
+}
+
+.filter-dropdown.is-open .filter-dropdown-caret {
+  transform: rotate(180deg);
 }
 
 .filter-dropdown-panel {
@@ -361,7 +435,7 @@ select[multiple] {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: transform 120ms ease, border-color 120ms ease;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 
 .primary-button {
@@ -380,8 +454,8 @@ select[multiple] {
 .primary-button:hover,
 .secondary-button:hover,
 .ghost-button:hover {
-  transform: translateY(-1px);
   border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
 }
 
 .filter-actions {
@@ -914,9 +988,349 @@ tr[data-pr-highlight="stale"]:hover td { background: rgba(245, 158, 11, 0.1); }
   white-space: nowrap;
 }
 
+/* ── Triage board ────────────────────────────────────────────────────────── */
+
+.triage-filter-panel,
+.triage-controls,
+.triage-chip-group,
+.triage-item-cell,
+.triage-token-stack,
+.triage-focus-grid,
+.triage-focus-list {
+  display: grid;
+  gap: 12px;
+}
+
+.triage-controls {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+
+.triage-load-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.triage-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.triage-chip-row .activity-page-link {
+  min-height: 42px;
+}
+
+.triage-chip-count,
+.triage-focus-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.12);
+  color: #e2e8f0;
+  font-size: 12px;
+}
+
+.triage-dropdown-panel {
+  display: grid;
+  gap: 12px;
+  min-width: min(420px, 100vw - 48px);
+  max-width: min(420px, calc(100vw - 48px));
+}
+
+.triage-dropdown-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.triage-dropdown-button {
+  min-width: 0;
+  height: 40px;
+  border-radius: 12px;
+  padding: 0 12px;
+}
+
+.triage-label-options {
+  max-height: 280px;
+}
+
+.triage-label-option,
+.triage-assignee-option {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  cursor: pointer;
+}
+
+.triage-assignee-options {
+  max-height: 280px;
+}
+
+.triage-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.92rem;
+  color: var(--text);
+}
+
+.triage-label-option-count,
+.triage-subtle {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.triage-empty-copy {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.triage-label-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.triage-label-list-collapsed {
+  max-width: 220px;
+}
+
+.triage-label-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.triage-label-chip-fallback {
+  background: rgba(148, 163, 184, 0.12);
+  color: #e2e8f0;
+  border-color: rgba(148, 163, 184, 0.22);
+}
+
+.triage-token {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  width: fit-content;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.triage-token-pr {
+  background: rgba(56, 189, 248, 0.12);
+  color: #b3ecff;
+}
+
+.triage-token-issue {
+  background: rgba(245, 158, 11, 0.12);
+  color: #ffd89a;
+}
+
+.triage-token-draft,
+.triage-token-muted {
+  background: rgba(148, 163, 184, 0.12);
+  color: #dbe6f8;
+}
+
+.triage-token-approved {
+  background: rgba(52, 211, 153, 0.14);
+  color: #c5ffe5;
+}
+
+.triage-token-changes {
+  background: rgba(251, 113, 133, 0.14);
+  color: #ffd0d8;
+}
+
+.triage-token-commented {
+  background: rgba(56, 189, 248, 0.14);
+  color: #d6f5ff;
+}
+
+.triage-table td,
+.triage-table th {
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+.triage-title-link {
+  display: block;
+}
+
+.triage-title-link-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.triage-expand-button {
+  width: fit-content;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--blue);
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.triage-expand-button:hover {
+  text-decoration: underline;
+}
+
+.triage-table tbody tr[data-triage-highlight="reviewable"] {
+  background: rgba(52, 211, 153, 0.05);
+}
+
+.triage-table tbody tr[data-triage-highlight="blocked"] {
+  background: rgba(251, 113, 133, 0.05);
+}
+
+.triage-table tbody tr[data-triage-highlight="draft"] {
+  background: rgba(148, 163, 184, 0.05);
+}
+
+.triage-focus-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.triage-focus-list {
+  gap: 10px;
+}
+
+.triage-load-list {
+  display: grid;
+  gap: 12px;
+}
+
+.triage-load-row {
+  width: 100%;
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(15, 23, 42, 0.44);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
+}
+
+.triage-load-row:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+
+.triage-load-row.is-active {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(8, 28, 46, 0.76);
+}
+
+.triage-load-metrics,
+.triage-people-list,
+.triage-priority-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.triage-load-metrics {
+  justify-content: flex-end;
+}
+
+.triage-load-pill,
+.triage-person-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 42, 0.58);
+  color: #dbe6f8;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.triage-person-pill.is-active {
+  border-color: rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.14);
+  color: #d6f5ff;
+}
+
+.triage-priority-score {
+  font-size: 1.1rem;
+  letter-spacing: -0.02em;
+}
+
+.triage-priority-table th:first-child,
+.triage-priority-table td:first-child {
+  min-width: 180px;
+}
+
+.triage-priority-table th:nth-child(2),
+.triage-priority-table td:nth-child(2) {
+  min-width: 280px;
+}
+
+.triage-priority-table th:nth-child(3),
+.triage-priority-table td:nth-child(3) {
+  min-width: 240px;
+}
+
+.triage-focus-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+}
+
+.triage-focus-item:last-child {
+  border-bottom: none;
+}
+
+.filter-dropdown-panel[hidden],
+.triage-dropdown-panel[hidden] {
+  display: none !important;
+}
+
 @media (max-width: 1100px) {
   body {
     padding: 18px;
+  }
+
+  .title-bar,
+  .panel-header {
+    grid-template-columns: 1fr;
+  }
+
+  .title-bar-timestamp {
+    text-align: left;
+  }
+
+  .title-bar > :last-child {
+    justify-self: start;
   }
 
   .filter-form,
@@ -942,5 +1356,31 @@ tr[data-pr-highlight="stale"]:hover td { background: rgba(245, 158, 11, 0.1); }
   .activity-page-nav-links {
     overflow-x: auto;
     padding-bottom: 4px;
+  }
+
+  .triage-controls {
+    grid-template-columns: 1fr;
+  }
+
+  .triage-focus-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .triage-load-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .triage-dropdown-panel {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .triage-dropdown-actions {
+    flex-direction: column;
+  }
+
+  .triage-load-metrics {
+    justify-content: flex-start;
   }
 }

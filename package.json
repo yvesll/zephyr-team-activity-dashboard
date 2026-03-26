@@ -11,6 +11,8 @@
     "snapshots": "tsx scripts/generate-snapshots.ts",
     "collect-daily": "tsx scripts/collect-daily.ts",
     "collect-open-items": "tsx scripts/collect-open-items.ts",
+    "seed-triage-demo": "tsx scripts/seed-triage-demo.ts",
+    "seed-real-demo": "tsx scripts/seed-real-demo.ts",
     "aggregate-daily": "tsx scripts/aggregate-daily.ts",
     "check-queries": "tsx scripts/check-queries.ts",
     "seed-data": "bash scripts/seed-data.sh",

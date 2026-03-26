@@ -26,7 +26,7 @@ import path from "node:path";
 
 import pLimit from "p-limit";
 
-import { getGitHubEnvToken } from "@/lib/github-auth";
+import { getConfiguredGitHubRepos, getGitHubEnvToken } from "@/lib/github-auth";
 import {
   fetchPullRequestDetails,
   fetchPullRequestReviews,
@@ -34,11 +34,6 @@ import {
   searchAcrossQueries,
 } from "@/lib/github";
 import type { DailyFile, DailyIssueRecord, DailyPrRecord, DailyReviewRecord } from "@/lib/daily-types";
-
-// Read at module load time — set process.env BEFORE running this script.
-const GITHUB_REPOS = process.env.GITHUB_REPOS
-  ? process.env.GITHUB_REPOS.split(",").map((r) => r.trim()).filter(Boolean)
-  : [];
 
 const DAILY_DETAIL_LIMIT = Number(process.env.DAILY_DETAIL_LIMIT ?? 300);
 const detailLimit = pLimit(4);
@@ -85,8 +80,8 @@ function getTargetDates(outDir: string): Array<{ date: string; filePath: string 
   ];
 }
 
-async function collectDay(date: string, token: string): Promise<DailyFile["records"]> {
-  if (GITHUB_REPOS.length === 0) {
+async function collectDay(date: string, token: string, githubRepos: string[]): Promise<DailyFile["records"]> {
+  if (githubRepos.length === 0) {
     throw new Error("[collect-daily] GITHUB_REPOS must be set. No repos configured.");
   }
 
@@ -95,7 +90,7 @@ async function collectDay(date: string, token: string): Promise<DailyFile["recor
   const from = date;
   const to = date;
 
-  const repoScope = (base: string) => GITHUB_REPOS.map((repo) => `repo:${repo} ${base}`);
+  const repoScope = (base: string) => githubRepos.map((repo) => `repo:${repo} ${base}`);
 
   // Closed issues and updated PRs only — date-scoped to this specific day.
   // Open issues and open PRs are now collected separately by collect-open-items.ts.
@@ -217,6 +212,7 @@ async function collectDay(date: string, token: string): Promise<DailyFile["recor
 
 async function main() {
   const outDir = process.env.DAILY_OUT_DIR ?? path.join(process.cwd(), "public");
+  const githubRepos = getConfiguredGitHubRepos();
 
   const token = getGitHubEnvToken();
   if (!token) {
@@ -234,12 +230,12 @@ async function main() {
     }
 
     console.log(`[collect-daily] Collecting ${date}...`);
-    const records = await collectDay(date, token);
+    const records = await collectDay(date, token, githubRepos);
 
     const daily: DailyFile = {
       date,
       collectedAt: new Date().toISOString(),
-      repos: GITHUB_REPOS,
+      repos: githubRepos,
       records,
     };
 

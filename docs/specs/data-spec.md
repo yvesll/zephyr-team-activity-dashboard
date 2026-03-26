@@ -9,11 +9,12 @@
 Data flows through four layers:
 
 ```
-GitHub Search API
-  └─▶ collect-daily.ts / collect-open-items.ts  (extract and serialize)
-        └─▶ Daily files / open-items.json        (stored on data branch)
-              └─▶ aggregate-daily.ts             (merge and compute snapshots)
-                    └─▶ public/snapshots/*.json  (served to UI)
+GitHub Search API + GitHub REST API
+  └─▶ collect-daily.ts / collect-open-items.ts          (extract and serialize)
+        └─▶ Daily files / open-items.json               (stored on data branch)
+        └─▶ snapshots/triage-open-items.json            (current triage snapshot)
+              └─▶ aggregate-daily.ts                    (merge and compute activity snapshots)
+                    └─▶ public/snapshots/*.json         (served to UI)
 ```
 
 ---
@@ -51,23 +52,37 @@ GitHub Search API
 
 **Purpose**: Collects all currently open issues and open/draft PRs (no date scope). Overwrites previous snapshot.
 
-**GitHub Search queries**:
-- Open issues: `is:issue is:open archived:false sort:updated-desc`
-- Open PRs: `is:pr is:open archived:false sort:updated-desc`
+**GitHub REST list endpoints**:
+- Open issues: `GET /repos/{owner}/{repo}/issues?state=open&sort=updated&direction=desc`
+- Open PRs: `GET /repos/{owner}/{repo}/pulls?state=open&sort=updated&direction=desc`
 
-**For PRs**: calls `fetchPullRequestDetails` + `fetchCommitCIStatus` (commit SHA from detail response).
+**For PRs**:
+- REST list response already includes draft, labels, assignees, requested reviewers, title, body, and head SHA
+- Calls `fetchPullRequestReviews` for review-decision rollup
+- Calls `fetchCommitCheckSummary` for both legacy `ciStatus` and triage `checksState`
 
-**Label extraction**: `(item.labels ?? []).map(l => l.name)` from search result items.
+**Label extraction**:
+- Raw open-items snapshot stores label names only: `(item.labels ?? []).map(l => l.name)`
+- Triage snapshot also stores label color metadata for GitHub-style chips
 
-**Output**: `public/open-items.json` (single file, always overwritten).
+**Assignee enrichment**:
+- Triage snapshot computes assignee option metadata from current assignees plus `upstream_member.csv`
+- Current assignees are classified as `team` vs `external`
+- Organization/company is sourced from optional roster CSV columns such as `Organization` / `Company` / `Employer`
+- When organization is missing, the local seed path currently applies a conservative `NXP Semiconductor` inference for identities containing `nxp`
+- Snapshot also emits quick group definitions (for example `All assigned`, `Team`, `External`, `Members`, `Unassigned`)
+
+**Output**:
+- `public/open-items.json` — raw current-state records for aggregation
+- `public/snapshots/triage-open-items.json` — triage-oriented snapshot for `/triage`
 
 **Key env vars**:
 | Var | Default | Purpose |
 |-----|---------|---------|
 | `GITHUB_REPOS` | (required) | Comma-separated `org/repo` list |
 | `OPEN_ITEMS_OUT_DIR` | `public/` | Output directory |
-| `OPEN_ITEMS_PAGE_LIMIT` | 10 | GitHub Search pages per query |
 | `DAILY_DETAIL_LIMIT` | 300 | Max PRs to fetch details for |
+| `OPEN_ITEMS_PR_STALE_DAYS` | 90 | Skip very old open PRs from detail fetch/write |
 
 ---
 
@@ -116,6 +131,130 @@ GitHub Search API
 }
 ```
 
+### `src/lib/triage-types.ts`
+
+#### `TriagePullRequestRecord`
+```ts
+{
+  type: "pr";
+  id: number;
+  number: number;
+  repo: string;
+  title: string;
+  url: string;
+  author: string;
+  assignees: string[];
+  requestedReviewers: string[];
+  state: "open";
+  isDraft: boolean;
+  createdAt: string;
+  updatedAt: string;
+  labels: string[];
+  reviewDecision: "changes_requested" | "approved" | "commented" | "none";
+  checksState: "passed" | "other";
+  searchText: string;  // Lowercased title + body + labels + people
+  participants?: Array<{
+    login: string;
+    displayName: string;
+    organization: string | null;   // falls back to "Unknown external" / "Unknown team" when absent
+    source: "team" | "external";
+    rosterRole: string | null;
+    involvementRole: "author" | "assignee" | "requested_reviewer";
+  }>;
+  basePriorityScore?: number;
+  basePriorityBand?: "high" | "medium" | "low";
+  basePriorityReasons?: string[];
+  attentionState?: "ready" | "blocked" | "draft" | "stale";
+  responsibilitySignals?: {
+    people: string[];
+    organizations: string[];
+    roles: {
+      author: string[];
+      assignee: string[];
+      requestedReviewer: string[];
+    };
+  };
+}
+```
+
+#### `TriageIssueRecord`
+```ts
+{
+  type: "issue";
+  id: number;
+  number: number;
+  repo: string;
+  title: string;
+  url: string;
+  author: string;
+  assignees: string[];
+  state: "open";
+  createdAt: string;
+  updatedAt: string;
+  labels: string[];
+  searchText: string;  // Lowercased title + body + labels + people
+}
+```
+
+#### `TriageSnapshot`
+```ts
+{
+  collectedAt: string;
+  repos: string[];
+  items: Array<TriagePullRequestRecord | TriageIssueRecord>;
+  filterOptions: {
+    repos: string[];
+    labels: Array<{
+      name: string;
+      color: string;
+      textColor: string;
+      description: string | null;
+      count: number;
+    }>;
+    assignees: Array<{
+      login: string;
+      name: string;
+      role: string | null;
+      organization: string | null;
+      source: "team" | "external";
+      count: number;
+    }>;
+    assigneeGroups: Array<{
+      id: string;
+      label: string;
+      description: string;
+      assignees: string[];
+      includeUnassigned: boolean;
+      count: number;
+    }>;
+    people?: Array<{
+      login: string;
+      displayName: string;
+      organization: string | null;
+      source: "team" | "external";
+      rosterRole: string | null;
+      involvementRoles: Array<"author" | "assignee" | "requested_reviewer">;
+      count: number;  // unique PR count
+    }>;
+    organizations?: Array<{
+      name: string;
+      count: number;      // unique PR count
+      peopleCount: number;
+      source: "team" | "external" | "mixed";
+    }>;
+  };
+  summary: {
+    totalItems: number;
+    totalPrs: number;
+    totalIssues: number;
+    draftPrs: number;
+    reviewablePrs: number;
+    blockedPrs: number;
+    passedChecksPrs: number;
+  };
+}
+```
+
 #### `DailyReviewRecord`
 ```ts
 {
@@ -151,6 +290,7 @@ public/
     YYYY-MM-DD.json    ← one file per UTC calendar day (DailyFile format)
   open-items.json      ← single overwritable file (OpenItemsFile format)
   snapshots/
+    triage-open-items.json  ← current repo triage snapshot
     7d.json            ← DashboardData for 7-day window
     30d.json           ← DashboardData for 30-day window
     90d.json           ← DashboardData for 90-day window
@@ -175,6 +315,58 @@ public/
   records: Array<DailyIssueRecord | OpenPrRecord>;
 }
 ```
+
+### Triage rollup rules
+
+#### Review decision rollup
+
+Review state is reduced from the latest submitted review per reviewer:
+
+1. Any latest reviewer state `CHANGES_REQUESTED` => `changes_requested`
+2. Else any latest reviewer state `APPROVED` => `approved`
+3. Else any review present => `commented`
+4. Else => `none`
+
+#### Checks rollup
+
+Checks are intentionally collapsed for triage filtering:
+
+1. If check runs exist, they are the source of truth
+2. `passed` when every completed run concludes in `success`, `neutral`, or `skipped`
+3. `other` for pending, failed, cancelled, timed out, action required, or unknown/non-passing outcomes
+4. If no check runs exist, fall back to combined commit status:
+   - `success` => `passed`
+   - anything else => `other`
+
+#### Assignee filter semantics
+
+Assignee filtering is based on `assignees[]` only.
+
+- `assignees[]` means GitHub Assignees sidebar ownership
+- `requestedReviewers[]` remains review-specific metadata and must not be used for assignee filtering
+- Multiple selected assignees use OR semantics
+- `includeUnassigned=true` includes items whose `assignees[]` array is empty
+
+#### Focus-analysis semantics
+
+The triage UI computes focus panels from the current filtered slice:
+
+- Assignee concentration counts items per assignee; items with multiple assignees increment each assignee once
+- Unassigned items are shown as a synthetic `Unassigned` entry
+- Label concentration re-counts labels within the filtered slice, preserving snapshot label colors/descriptions
+
+#### Responsibility-priority semantics
+
+PR responsibility priority is intentionally separate from basic filtering:
+
+- Base filtering (`repo`, `status`, `checks`, `review`, `labels`, `assignees`, `keyword`) reduces the visible triage slice
+- Scope filtering (`people[]`, `organizations[]`) does **not** remove PRs; it only changes PR priority ranking and highlights org/person load rows
+- Final PR priority is `basePriorityScore + scopeMatchScore`
+- Scope contribution weights are fixed in code:
+  - `requested_reviewer` > `assignee` > `author`
+- `prCount` in org/person load panels is deduplicated per PR
+- `loadScore` may accumulate multiple role contributions for the same PR if the same person/org is involved in more than one role
+- Legacy snapshots may omit `participants`, `basePriority*`, `attentionState`, `responsibilitySignals`, `filterOptions.people`, and `filterOptions.organizations`; the UI must fall back to the legacy triage view in that case
 
 ---
 

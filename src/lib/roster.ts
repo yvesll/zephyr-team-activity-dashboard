@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { parse } from "csv-parse/sync";
 
+import { resolveOrganization } from "@/lib/organization";
 import type { RosterMember } from "@/lib/types";
 
 const ROSTER_FILE = "upstream_member.csv";
@@ -23,6 +24,11 @@ export function parseRosterCsv(csvText: string): RosterMember[] {
       email: record.Email ? record.Email : null,
       createdAt: record["Created At"] ? record["Created At"] : null,
       role: record.Role,
+      organization: resolveOrganization({
+        explicit: record.Organization ?? record.Company ?? record.Employer,
+        login: record.Login,
+        name: record.Name && record.Name !== "null" ? record.Name : record.Login,
+      }),
     }))
     .filter((member) => Boolean(member.login));
 }

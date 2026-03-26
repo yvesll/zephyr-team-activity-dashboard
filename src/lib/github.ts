@@ -2,6 +2,7 @@ import { differenceInHours, differenceInMinutes, differenceInCalendarDays, parse
 import pLimit from "p-limit";
 
 import { calculateActivityScore } from "@/lib/scoring";
+import { classifyCheckRuns, classifyCombinedStatus } from "@/lib/triage";
 import type {
   ActivityItem,
   ContributorMetrics,
@@ -16,6 +17,12 @@ import type {
   RangeOption,
 } from "@/lib/types";
 
+export type GitHubLabel = {
+  name: string;
+  color?: string;
+  description?: string | null;
+};
+
 export type SearchItem = {
   id: number;
   number: number;
@@ -27,9 +34,10 @@ export type SearchItem = {
   closed_at: string | null;
   state: string;
   draft?: boolean;
+  body?: string | null;
   user: { login: string };
   assignees?: Array<{ login: string }>;
-  labels?: Array<{ name: string }>;
+  labels?: GitHubLabel[];
   pull_request?: { url: string };
 };
 
@@ -58,7 +66,8 @@ export type PullRequestDetail = {
   state: string;
   requested_reviewers: Array<{ login: string }>;
   assignees: Array<{ login: string }>;
-  labels?: Array<{ name: string }>;
+  labels?: GitHubLabel[];
+  body?: string | null;
   user: { login: string };
   head: { sha: string; repo: { full_name: string } | null };
   base: { repo: { full_name: string } | null };
@@ -421,27 +430,56 @@ export async function fetchPullRequestReviews(owner: string, repo: string, numbe
 
 type CheckRun = { status: string; conclusion: string | null };
 type CheckRunsResponse = { check_runs: CheckRun[] };
+type CombinedStatusResponse = { state: string };
+
+export type CommitCheckSummary = {
+  ciStatus: "success" | "failure" | "pending" | null;
+  checksState: "passed" | "other";
+};
+
+export async function fetchCommitCheckSummary(
+  repoFullName: string,
+  sha: string,
+  token?: string,
+): Promise<CommitCheckSummary> {
+  try {
+    const data = await fetchGitHub<CheckRunsResponse>(
+      `/repos/${repoFullName}/commits/${sha}/check-runs?per_page=100`,
+      token,
+    );
+    const fromRuns = classifyCheckRuns(data.check_runs);
+    if (fromRuns) {
+      return fromRuns;
+    }
+  } catch {}
+
+  try {
+    const combinedStatus = await fetchGitHub<CombinedStatusResponse>(
+      `/repos/${repoFullName}/commits/${sha}/status`,
+      token,
+    );
+    return classifyCombinedStatus(combinedStatus.state);
+  } catch {
+    return { ciStatus: null, checksState: "other" };
+  }
+}
 
 export async function fetchCommitCIStatus(
   repoFullName: string,
   sha: string,
   token?: string,
 ): Promise<"success" | "failure" | "pending" | null> {
-  try {
-    const data = await fetchGitHub<CheckRunsResponse>(
-      `/repos/${repoFullName}/commits/${sha}/check-runs?per_page=100`,
-      token,
-    );
-    const runs = data.check_runs;
-    if (runs.length === 0) return null;
-    const failureConclusions = new Set(["failure", "cancelled", "timed_out", "action_required"]);
-    if (runs.some((r) => r.conclusion !== null && failureConclusions.has(r.conclusion))) return "failure";
-    if (runs.some((r) => r.status !== "completed")) return "pending";
-    if (runs.every((r) => r.conclusion === "success")) return "success";
-    return null;
-  } catch {
-    return null;
-  }
+  const summary = await fetchCommitCheckSummary(repoFullName, sha, token);
+  return summary.ciStatus;
+}
+
+export async function fetchCommitChecksState(
+  repoFullName: string,
+  sha: string,
+  token?: string,
+): Promise<"passed" | "other"> {
+  const summary = await fetchCommitCheckSummary(repoFullName, sha, token);
+  return summary.checksState;
 }
 
 export function repoFullNameFromSearchItem(item: SearchItem): string {

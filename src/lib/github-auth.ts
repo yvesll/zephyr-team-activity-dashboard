@@ -19,6 +19,18 @@ function sanitizeGitHubEnvToken(raw: string): string {
 }
 
 let cachedEnvLocalToken: string | null | undefined;
+let cachedEnvLocalGitHubRepos: string[] | undefined;
+
+function readEnvLocalValue(key: string): string | null {
+  try {
+    const envPath = path.join(process.cwd(), ".env.local");
+    const content = fs.readFileSync(envPath, "utf8");
+    const match = content.match(new RegExp(`^\\s*${key}\\s*=\\s*(.+)\\s*$`, "m"));
+    return match ? match[1].trim() : null;
+  } catch {
+    return null;
+  }
+}
 
 function readGitHubTokenFromEnvLocal(): string | null {
   if (process.env.NODE_ENV === "test" || process.env.VITEST) {
@@ -31,10 +43,7 @@ function readGitHubTokenFromEnvLocal(): string | null {
   }
 
   try {
-    const envPath = path.join(process.cwd(), ".env.local");
-    const content = fs.readFileSync(envPath, "utf8");
-    const match = content.match(/^\s*GITHUB_TOKEN\s*=\s*(.+)\s*$/m);
-    const token = match ? sanitizeGitHubEnvToken(match[1]) : "";
+    const token = sanitizeGitHubEnvToken(readEnvLocalValue("GITHUB_TOKEN") ?? "");
     cachedEnvLocalToken = token ? token : null;
     return cachedEnvLocalToken;
   } catch {
@@ -45,6 +54,30 @@ function readGitHubTokenFromEnvLocal(): string | null {
 
 export function getGitHubEnvToken() {
   return readGitHubTokenFromEnvLocal() ?? sanitizeGitHubEnvToken(process.env.GITHUB_TOKEN ?? "");
+}
+
+export function getConfiguredGitHubRepos() {
+  if (process.env.NODE_ENV === "test" || process.env.VITEST) {
+    return process.env.GITHUB_REPOS
+      ? process.env.GITHUB_REPOS.split(",").map((repo) => repo.trim()).filter(Boolean)
+      : [];
+  }
+
+  if (cachedEnvLocalGitHubRepos !== undefined) {
+    return cachedEnvLocalGitHubRepos;
+  }
+
+  const fromEnv = process.env.GITHUB_REPOS;
+  if (fromEnv) {
+    cachedEnvLocalGitHubRepos = fromEnv.split(",").map((repo) => repo.trim()).filter(Boolean);
+    return cachedEnvLocalGitHubRepos;
+  }
+
+  const fromEnvLocal = readEnvLocalValue("GITHUB_REPOS");
+  cachedEnvLocalGitHubRepos = fromEnvLocal
+    ? fromEnvLocal.split(",").map((repo) => repo.trim()).filter(Boolean)
+    : [];
+  return cachedEnvLocalGitHubRepos;
 }
 
 export function buildMissingGitHubAuthState(): DashboardAuth {

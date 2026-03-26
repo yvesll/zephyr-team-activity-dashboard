@@ -6,6 +6,7 @@ export type RosterMember = {
   email: string | null;
   createdAt: string | null;
   role: string;
+  organization?: string | null;
 };
 
 export type RangeOption = {

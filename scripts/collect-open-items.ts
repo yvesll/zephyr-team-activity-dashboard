@@ -23,17 +23,24 @@ import path from "node:path";
 
 import pLimit from "p-limit";
 
-import { getGitHubEnvToken } from "@/lib/github-auth";
+import { getConfiguredGitHubRepos, getGitHubEnvToken } from "@/lib/github-auth";
 import {
-  fetchCommitCIStatus,
+  fetchCommitCheckSummary,
+  fetchPullRequestReviews,
   listOpenIssuesForRepo,
   listOpenPullRequestsForRepo,
 } from "@/lib/github";
 import type { DailyIssueRecord, OpenItemsFile, OpenPrRecord } from "@/lib/daily-types";
-
-const GITHUB_REPOS = process.env.GITHUB_REPOS
-  ? process.env.GITHUB_REPOS.split(",").map((r) => r.trim()).filter(Boolean)
-  : [];
+import {
+  buildTriageFilterOptions,
+  buildTriageSearchText,
+  enrichTriagePullRequestRecord,
+  registerGitHubLabels,
+  rollupReviewDecision,
+  withTriageSummary,
+} from "@/lib/triage";
+import type { TriageRecord } from "@/lib/triage-types";
+import { loadRoster } from "@/lib/roster";
 
 const DAILY_DETAIL_LIMIT = Number(process.env.DAILY_DETAIL_LIMIT ?? 300);
 const OPEN_ITEMS_PR_STALE_DAYS = Number(process.env.OPEN_ITEMS_PR_STALE_DAYS ?? 90);
@@ -42,6 +49,8 @@ const ciLimit = pLimit(4);
 
 async function main() {
   const outDir = process.env.OPEN_ITEMS_OUT_DIR ?? path.join(process.cwd(), "public");
+  const githubRepos = getConfiguredGitHubRepos();
+  const roster = await loadRoster();
 
   const token = getGitHubEnvToken();
   if (!token) {
@@ -50,27 +59,33 @@ async function main() {
     return;
   }
 
-  if (GITHUB_REPOS.length === 0) {
+  if (githubRepos.length === 0) {
     throw new Error("[collect-open-items] GITHUB_REPOS must be set. No repos configured.");
   }
 
-  console.log(`[collect-open-items] Fetching open issues and PRs across ${GITHUB_REPOS.length} repo(s) via REST...`);
+  console.log(`[collect-open-items] Fetching open issues and PRs across ${githubRepos.length} repo(s) via REST...`);
 
   // Fetch issues and PRs for all repos concurrently (capped at 4 parallel repo fetches)
   const [issuesByRepo, prsByRepo] = await Promise.all([
     Promise.all(
-      GITHUB_REPOS.map((repo) => repoLimit(() => listOpenIssuesForRepo(repo, token).then((items) => ({ repo, items })))),
+      githubRepos.map((repo) => repoLimit(() => listOpenIssuesForRepo(repo, token).then((items) => ({ repo, items })))),
     ),
     Promise.all(
-      GITHUB_REPOS.map((repo) => repoLimit(() => listOpenPullRequestsForRepo(repo, token).then((items) => ({ repo, items })))),
+      githubRepos.map((repo) => repoLimit(() => listOpenPullRequestsForRepo(repo, token).then((items) => ({ repo, items })))),
     ),
   ]);
 
   const records: Array<DailyIssueRecord | OpenPrRecord> = [];
+  const triageItems: TriageRecord[] = [];
+  const labelMetadata = new Map<string, { name: string; color: string; textColor: string; description: string | null }>();
 
   // --- Open Issues ---
   for (const { repo, items } of issuesByRepo) {
     for (const item of items) {
+      const labels = item.labels ?? [];
+      const labelNames = labels.map((label) => label.name);
+      registerGitHubLabels(labelMetadata, labels);
+
       const record: DailyIssueRecord = {
         type: "issue",
         id: item.id,
@@ -84,9 +99,30 @@ async function main() {
         createdAt: item.created_at,
         updatedAt: item.updated_at,
         closedAt: item.closed_at,
-        labels: (item.labels ?? []).map((l: { name: string }) => l.name),
+        labels: labelNames,
       };
       records.push(record);
+      triageItems.push({
+        type: "issue",
+        id: item.id,
+        number: item.number,
+        repo,
+        title: item.title,
+        url: item.html_url,
+        author: item.user.login,
+        assignees: (item.assignees ?? []).map((assignee) => assignee.login),
+        state: "open",
+        createdAt: item.created_at,
+        updatedAt: item.updated_at,
+        labels: labelNames,
+        searchText: buildTriageSearchText(
+          item.title,
+          item.body,
+          labelNames.join(" "),
+          item.user.login,
+          (item.assignees ?? []).map((assignee) => assignee.login).join(" "),
+        ),
+      });
     }
   }
 
@@ -100,50 +136,88 @@ async function main() {
   console.log(
     `[collect-open-items] ${totalIssues} open issues, ${allPrs.length} open PRs` +
     (stalePrCount > 0 ? ` (${stalePrCount} skipped — not updated in ${OPEN_ITEMS_PR_STALE_DAYS} days)` : "") +
-    ` — fetching CI status...`,
+    ` — fetching review + checks detail...`,
   );
 
   // --- Open PRs: REST list already includes full details (draft, reviewers, assignees).
-  //     Only CI status requires an extra fetch per PR — limited to DAILY_DETAIL_LIMIT.
-  //     PRs beyond the limit are still written to the file, just with ciStatus: null.
-  const ciTargets = allPrs.slice(0, DAILY_DETAIL_LIMIT);
-  const ciSkipped = allPrs.slice(DAILY_DETAIL_LIMIT);
+  //     Reviews + checks require extra fetches per PR — limited to DAILY_DETAIL_LIMIT.
+  //     PRs beyond the limit are still written to the file with conservative triage defaults.
+  const detailTargets = allPrs.slice(0, DAILY_DETAIL_LIMIT);
+  const detailSkipped = allPrs.slice(DAILY_DETAIL_LIMIT);
 
-  if (ciSkipped.length > 0) {
+  if (detailSkipped.length > 0) {
     console.log(
-      `[collect-open-items] ${ciSkipped.length} PRs beyond DAILY_DETAIL_LIMIT (${DAILY_DETAIL_LIMIT}) — writing with ciStatus: null`,
+      `[collect-open-items] ${detailSkipped.length} PRs beyond DAILY_DETAIL_LIMIT (${DAILY_DETAIL_LIMIT}) — writing with fallback triage detail`,
     );
   }
 
-  const ciResults = await Promise.all(
-    ciTargets.map(({ repo, detail }) =>
+  const detailResults = await Promise.all(
+    detailTargets.map(({ repo, detail }) =>
       ciLimit(async () => {
         const repoFullName = detail.base.repo?.full_name ?? detail.head.repo?.full_name ?? repo;
+        const [owner, repoName] = repoFullName.split("/");
+
         try {
-          const ciStatus = await fetchCommitCIStatus(repoFullName, detail.head.sha, token);
-          return { detail, repoFullName, ciStatus };
-        } catch (error) {
-          console.warn(
-            `[collect-open-items] Failed to fetch CI status for PR #${detail.number} in ${repoFullName}: ` +
-            `${error instanceof Error ? error.message : error}`,
-          );
-          return { detail, repoFullName, ciStatus: null as "success" | "failure" | "pending" | null };
+          const [checkSummaryResult, reviewsResult] = await Promise.allSettled([
+            fetchCommitCheckSummary(repoFullName, detail.head.sha, token),
+            owner && repoName
+              ? fetchPullRequestReviews(owner, repoName, detail.number, token)
+              : Promise.resolve([]),
+          ]);
+
+          if (checkSummaryResult.status === "rejected") {
+            console.warn(
+              `[collect-open-items] Failed to fetch checks for PR #${detail.number} in ${repoFullName}: ` +
+              `${checkSummaryResult.reason instanceof Error ? checkSummaryResult.reason.message : checkSummaryResult.reason}`,
+            );
+          }
+
+          if (reviewsResult.status === "rejected") {
+            console.warn(
+              `[collect-open-items] Failed to fetch reviews for PR #${detail.number} in ${repoFullName}: ` +
+              `${reviewsResult.reason instanceof Error ? reviewsResult.reason.message : reviewsResult.reason}`,
+            );
+          }
+
+          return {
+            detail,
+            repoFullName,
+            ciStatus: checkSummaryResult.status === "fulfilled" ? checkSummaryResult.value.ciStatus : null,
+            checksState: checkSummaryResult.status === "fulfilled" ? checkSummaryResult.value.checksState : "other" as const,
+            reviews: reviewsResult.status === "fulfilled" ? reviewsResult.value : [],
+          };
+        } catch {
+          return {
+            detail,
+            repoFullName,
+            ciStatus: null as "success" | "failure" | "pending" | null,
+            checksState: "other" as const,
+            reviews: [],
+          };
         }
       }),
     ),
   );
 
-  // Append skipped PRs with ciStatus: null so no PR data is lost
+  // Append skipped PRs with conservative triage defaults so no PR data is lost.
   const allPrResults = [
-    ...ciResults,
-    ...ciSkipped.map(({ repo, detail }) => ({
+    ...detailResults,
+    ...detailSkipped.map(({ repo, detail }) => ({
       detail,
       repoFullName: detail.base.repo?.full_name ?? detail.head.repo?.full_name ?? repo,
       ciStatus: null as "success" | "failure" | "pending" | null,
+      checksState: "other" as const,
+      reviews: [],
     })),
   ];
 
-  for (const { detail, repoFullName, ciStatus } of allPrResults) {
+  for (const { detail, repoFullName, ciStatus, checksState, reviews } of allPrResults) {
+    const labels = detail.labels ?? [];
+    const labelNames = labels.map((label) => label.name);
+    const assignees = detail.assignees.map((assignee) => assignee.login);
+    const requestedReviewers = detail.requested_reviewers.map((reviewer) => reviewer.login);
+    registerGitHubLabels(labelMetadata, labels);
+
     const prRecord: OpenPrRecord = {
       type: "pr",
       id: detail.id,
@@ -157,27 +231,69 @@ async function main() {
       createdAt: detail.created_at,
       updatedAt: detail.updated_at,
       mergedAt: detail.merged_at,
-      assignees: detail.assignees.map((a) => a.login),
-      requestedReviewers: detail.requested_reviewers.map((r) => r.login),
+      assignees,
+      requestedReviewers,
       ciStatus,
-      labels: (detail.labels ?? []).map((l) => l.name),
+      labels: labelNames,
     };
     records.push(prRecord);
+    triageItems.push(enrichTriagePullRequestRecord({
+      type: "pr",
+      id: detail.id,
+      number: detail.number,
+      repo: repoFullName,
+      title: detail.title,
+      url: detail.html_url,
+      author: detail.user.login,
+      assignees,
+      requestedReviewers,
+      state: "open",
+      isDraft: detail.draft,
+      createdAt: detail.created_at,
+      updatedAt: detail.updated_at,
+      labels: labelNames,
+      reviewDecision: rollupReviewDecision(reviews),
+      checksState,
+      searchText: buildTriageSearchText(
+        detail.title,
+        detail.body,
+        labelNames.join(" "),
+        detail.user.login,
+        assignees.join(" "),
+        requestedReviewers.join(" "),
+      ),
+    }, roster));
   }
 
+  const collectedAt = new Date().toISOString();
   const openItemsFile: OpenItemsFile = {
-    collectedAt: new Date().toISOString(),
-    repos: GITHUB_REPOS,
+    collectedAt,
+    repos: githubRepos,
     records,
   };
+  const triageSnapshot = withTriageSummary({
+    collectedAt,
+    repos: githubRepos,
+    items: triageItems,
+    filterOptions: buildTriageFilterOptions(triageItems, roster, labelMetadata),
+  });
 
   const outPath = path.join(outDir, "open-items.json");
+  const triageOutPath = path.join(outDir, "snapshots", "triage-open-items.json");
   await mkdir(outDir, { recursive: true });
-  await writeFile(outPath, JSON.stringify(openItemsFile, null, 2), "utf8");
+  await mkdir(path.dirname(triageOutPath), { recursive: true });
+  await Promise.all([
+    writeFile(outPath, JSON.stringify(openItemsFile, null, 2), "utf8"),
+    writeFile(triageOutPath, JSON.stringify(triageSnapshot, null, 2), "utf8"),
+  ]);
 
   console.log(
     `[collect-open-items] Wrote ${records.length} records ` +
     `(${totalIssues} issues, ${allPrResults.length} PRs) to ${outPath}`,
+  );
+  console.log(
+    `[collect-open-items] Wrote triage snapshot ` +
+    `(${triageSnapshot.summary.totalItems} items, ${triageSnapshot.filterOptions.labels.length} labels) to ${triageOutPath}`,
   );
   console.log("[collect-open-items] Done.");
 }
